@@ -50,17 +50,23 @@ def validar_llamada(origen: str) -> dict:
         pipe = redis_client.pipeline(transaction=False)  # 1 solo viaje de red
         pipe.exists(f"whitelist:{origen}")
         pipe.ttl(f"bloqueo:{origen}")
-        pipe.exists(f"bloqueo:{origen}")
         pipe.ttl(f"cuarentena:{origen}")
-        pipe.exists(f"cuarentena:{origen}")
-        en_whitelist, ttl_bloqueo, hay_bloqueo, ttl_cuarentena, hay_cuarentena = pipe.execute()
+        en_whitelist, ttl_bloqueo, ttl_cuarentena = pipe.execute()
 
         if en_whitelist:
             return {"decision": "PERMITIR", "motivo": "WHITELIST", "ttl_restante": None}
-        if hay_bloqueo:
-            return {"decision": "BLOQUEAR", "motivo": "BLOQUEO_TEMPORAL", "ttl_restante": ttl_bloqueo}
-        if hay_cuarentena:
-            return {"decision": "BLOQUEAR", "motivo": "CUARENTENA", "ttl_restante": ttl_cuarentena}
+        if ttl_bloqueo != -2:
+            return {
+                "decision": "BLOQUEAR",
+                "motivo": "BLOQUEO_TEMPORAL",
+                "ttl_restante": ttl_bloqueo if ttl_bloqueo >= 0 else None,
+            }
+        if ttl_cuarentena != -2:
+            return {
+                "decision": "BLOQUEAR",
+                "motivo": "CUARENTENA",
+                "ttl_restante": ttl_cuarentena if ttl_cuarentena >= 0 else None,
+            }
 
         # Paso limpio: cuenta la llamada y revisa el limite (marcador predictivo)
         if contar_llamada(origen) > LIMITE_LLAMADAS_MINUTO:
@@ -78,13 +84,17 @@ def validar_llamada(origen: str) -> dict:
 # ------------------------------------------------------------------
 # Rafagas de llamadas ultracortas (insumo de RF-09)
 # ------------------------------------------------------------------
-def registrar_ultracorta(numero: str) -> int:
+def registrar_ultracorta(numero: str) -> int | None:
     """Cuenta llamadas < 5 s en una ventana de 10 min (desde la primera)."""
     clave = f"ultracortas:{numero}"
-    pipe = redis_client.pipeline()
-    pipe.incr(clave)
-    pipe.expire(clave, TTL_ULTRACORTAS, nx=True)  # solo fija el TTL la primera vez
-    return pipe.execute()[0]
+    try:
+        pipe = redis_client.pipeline()
+        pipe.incr(clave)
+        pipe.expire(clave, TTL_ULTRACORTAS, nx=True)  # solo fija el TTL la primera vez
+        return pipe.execute()[0]
+    except redis.RedisError as error:
+        log.error("Redis no disponible al registrar ultracorta de %s: %s", numero, error)
+        return None
 
 
 def notificar_rafaga(numero: str) -> None:
