@@ -17,7 +17,7 @@ docker compose up -d --build
 |----------------|--------------------------------------|-------------------------|
 | API (Swagger)  | http://localhost:8000/docs           | —                       |
 | Neo4j Browser  | http://localhost:7474                | neo4j / antispam123     |
-| Redis          | localhost:6379                       | —                       |
+| Redis          | localhost:6380 (interno 6379)        | —                       |
 
 Verificar conexión: http://localhost:8000/api/health
 
@@ -46,12 +46,21 @@ app/
   database.py      -> conexión compartida: from app.database import ejecutar, redis_client
   init_db.py       -> UNIQUE CONSTRAINT e índices de Neo4j
   schemas.py       -> modelos Pydantic
+  schemas_llamadas.py -> modelos de tráfico en tiempo real (P2)
   routers/
     operadoras.py  -> RF-06
     troncales.py   -> RF-07
     prefijos.py    -> RF-08
+    llamadas.py    -> RF-01, RF-02, RF-03 (P2)
+  services/
+    trafico.py     -> Redis: validación, rate limiting, cuarentena (P2)
+    cdr.py         -> persistencia de CDR en Neo4j (P2)
 scripts/
   seed.py          -> datos sintéticos (50.000+ CDRs)
+  medir_latencia.py -> latencia de /api/llamadas/validar (P2)
+tests/
+  test_trafico.py  -> pruebas del módulo de tráfico (P2)
+requirements-dev.txt -> dependencias de pruebas
 ```
 
 ## Endpoints de catálogo 
@@ -91,6 +100,68 @@ POST /api/troncales
 
 No se puede borrar una operadora con troncales/prefijos, ni una troncal o prefijo con líneas asociadas (responde 409).
 
+## Endpoints de tráfico en tiempo real (RF-01, RF-02, RF-03, RF-15, RF-16, RF-17)
+
+| Método | Ruta                  | RF                      |
+|--------|-----------------------|-------------------------|
+| POST   | /api/llamadas/validar | RF-02, RF-03, RF-15/16/17 |
+| POST   | /api/llamadas/cdr     | RF-01                   |
+
+**Validar una llamada.** Solo consulta Redis y responde `PERMITIR` o `BLOQUEAR`.
+Orden estricto: whitelist → bloqueo temporal → cuarentena.
+```json
+POST /api/llamadas/validar
+{ "origen": "573001234567", "destino": "573109876543" }
+
+Respuesta:
+{ "decision": "BLOQUEAR", "motivo": "BLOQUEO_TEMPORAL", "ttl_restante": 86312 }
+```
+
+| decision | motivo               | Significado                                   |
+|----------|----------------------|-----------------------------------------------|
+| PERMITIR | WHITELIST            | Línea en lista blanca                         |
+| BLOQUEAR | BLOQUEO_TEMPORAL     | Existe `bloqueo:{numero}`                     |
+| BLOQUEAR | CUARENTENA           | Existe `cuarentena:{numero}`                  |
+| BLOQUEAR | RATE_LIMIT           | Superó el límite por minuto; se crea cuarentena |
+| PERMITIR | OK                   | Sin sanciones                                 |
+| PERMITIR | REDIS_NO_DISPONIBLE  | Redis cayó (fail-open)                        |
+
+Si se bloquea, el CDR se guarda en segundo plano con `resultado_validacion = "BLOQUEADO"` (RF-03).
+
+**Registrar un CDR** (relación `[:LLAMO]`; crea las líneas si no existen):
+```json
+POST /api/llamadas/cdr
+{
+  "origen": "573001234567",
+  "destino": "573109876543",
+  "troncal_id": "TR-001",
+  "duracion_segundos": 2,
+  "estado_contestacion": "CONTESTADA"
+}
+```
+Responde `404` si la troncal no existe. Si la llamada fue permitida y dura menos de 5 s,
+se cuenta en `ultracortas:{numero}`; al llegar a 10 se avisa al motor de reputación (P3).
+
+**Parámetros** (variables de entorno, opcionales):
+
+| Variable                 | Defecto | Uso                                          |
+|--------------------------|---------|----------------------------------------------|
+| `LIMITE_LLAMADAS_MINUTO` | 30      | Llamadas por minuto que disparan cuarentena  |
+| `TTL_CUARENTENA`         | 1800    | Duración de la cuarentena (segundos)         |
+| `UMBRAL_ULTRACORTAS`     | 10      | Llamadas < 5 s que disparan el aviso a P3    |
+
+**Pruebas** (en un entorno virtual local; no requieren Docker):
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests -v
+```
+
+**Latencia** de `/validar` (1.000 peticiones, medidas dentro del contenedor):
+promedio 3,29 ms · p50 3,01 ms · p95 4,29 ms · p99 8,06 ms.
+```bash
+docker compose exec api python -m scripts.medir_latencia 1000
+```
+
 ## Contratos acordados (Fase 1)
 
 **Etiquetas Neo4j:** `Linea`, `Usuario`, `Operadora`, `Troncal`, `Prefijo`, `Campana`, `Apelacion`
@@ -109,6 +180,14 @@ No se puede borrar una operadora con troncales/prefijos, ni una troncal o prefij
 | `alertas:propagacion`     | Pub/Sub     | No     | joan villamil |
 
 Números en formato E.164 sin `+`: `573001234567`.
+
+**Integración P2 → P3:** al detectar una ráfaga de llamadas ultracortas, el módulo de
+tráfico llama a `recalcular_score` de `app/services/reputacion.py` (P3):
+```python
+def recalcular_score(numero: str, motivo: str = "RAFAGA") -> None: ...
+```
+Mientras ese archivo no exista solo se escribe un log; no rompe nada.
+`bloqueo:{numero}` debe crearse siempre **con TTL** (la validación lo lee con `EXISTS` y `TTL`).
 
 ## Cómo agregar tu módulo
 
