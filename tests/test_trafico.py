@@ -138,11 +138,15 @@ def test_cdr_ultracorta_alerta_al_llegar_al_umbral(cliente, monkeypatch):
 def test_cdr_larga_o_bloqueada_no_cuenta_ultracorta(cliente, monkeypatch, redis_falso):
     monkeypatch.setattr(servicio_cdr, "troncal_existe", lambda t: True)
     monkeypatch.setattr(servicio_cdr, "guardar_cdr", lambda *a, **k: "CDR-TEST")
-    base = {"origen": NUM, "destino": "573109876543", "troncal_id": "TR-001",
-            "estado_contestacion": "CONTESTADA"}
-    cliente.post("/api/llamadas/cdr", json={**base, "duracion_segundos": 120})
-    cliente.post("/api/llamadas/cdr", json={**base, "duracion_segundos": 0,
-                                           "resultado_validacion": "BLOQUEADO"})
+    base = {"origen": NUM, "destino": "573109876543", "troncal_id": "TR-001"}
+    r1 = cliente.post("/api/llamadas/cdr", json={
+        **base, "duracion_segundos": 120, "estado_contestacion": "CONTESTADA",
+    })
+    r2 = cliente.post("/api/llamadas/cdr", json={
+        **base, "duracion_segundos": 0, "estado_contestacion": "NO_CONTESTADA",
+        "resultado_validacion": "BLOQUEADO",
+    })
+    assert r1.status_code == 201 and r2.status_code == 201
     assert redis_falso.get(f"ultracortas:{NUM}") is None
 
 
@@ -152,3 +156,97 @@ def test_cdr_troncal_inexistente_404(cliente, monkeypatch):
         "origen": NUM, "destino": "573109876543", "troncal_id": "TR-XXX",
         "duracion_segundos": 10, "estado_contestacion": "CONTESTADA"})
     assert r.status_code == 404
+
+
+def test_bloqueo_y_cuarentena_sin_ttl_devuelven_none(redis_falso):
+    redis_falso.hset(f"bloqueo:{NUM}", mapping={"motivo": "SPAM"})
+    r_bloqueo = trafico.validar_llamada(NUM)
+    assert r_bloqueo == {"decision": "BLOQUEAR", "motivo": "BLOQUEO_TEMPORAL", "ttl_restante": None}
+
+    redis_falso.delete(f"bloqueo:{NUM}")
+    redis_falso.set(f"cuarentena:{NUM}", "RATE_LIMIT")
+    r_cuarentena = trafico.validar_llamada(NUM)
+    assert r_cuarentena == {"decision": "BLOQUEAR", "motivo": "CUARENTENA", "ttl_restante": None}
+
+
+def test_cdr_ultracorta_fail_open_si_redis_cae(cliente, monkeypatch):
+    import redis
+
+    class Roto:
+        def pipeline(self, *a, **k):
+            raise redis.ConnectionError("caido")
+
+    monkeypatch.setattr(trafico, "redis_client", Roto())
+    monkeypatch.setattr(servicio_cdr, "troncal_existe", lambda t: True)
+    monkeypatch.setattr(servicio_cdr, "guardar_cdr", lambda *a, **k: "CDR-TEST")
+
+    r = cliente.post("/api/llamadas/cdr", json={
+        "origen": NUM, "destino": "573109876543", "troncal_id": "TR-001",
+        "duracion_segundos": 2, "estado_contestacion": "CONTESTADA",
+    })
+    assert r.status_code == 201
+    assert r.json() == {"cdr_id": "CDR-TEST", "ultracortas_en_ventana": None, "alerta_rafaga": False}
+
+
+def test_validar_y_cdr_rechazan_origen_igual_destino(cliente):
+    r_val = cliente.post("/api/llamadas/validar", json={"origen": NUM, "destino": NUM})
+    r_cdr = cliente.post("/api/llamadas/cdr", json={
+        "origen": NUM, "destino": NUM, "troncal_id": "TR-001",
+        "duracion_segundos": 5, "estado_contestacion": "CONTESTADA",
+    })
+    assert r_val.status_code == 422
+    assert r_cdr.status_code == 422
+
+
+def test_cdr_rechaza_combinaciones_invalidas_estado_duracion(cliente):
+    base = {"origen": NUM, "destino": "573109876543", "troncal_id": "TR-001"}
+    r1 = cliente.post("/api/llamadas/cdr", json={
+        **base, "duracion_segundos": 10, "estado_contestacion": "NO_CONTESTADA",
+    })
+    r2 = cliente.post("/api/llamadas/cdr", json={
+        **base, "duracion_segundos": 5, "estado_contestacion": "NO_CONTESTADA",
+        "resultado_validacion": "BLOQUEADO",
+    })
+    r3 = cliente.post("/api/llamadas/cdr", json={
+        **base, "duracion_segundos": 0, "estado_contestacion": "CONTESTADA",
+        "resultado_validacion": "BLOQUEADO",
+    })
+    assert r1.status_code == 422
+    assert r2.status_code == 422
+    assert r3.status_code == 422
+
+
+def test_guardar_cdr_normaliza_zona_horaria(monkeypatch):
+    from datetime import datetime, timezone
+
+    capturados = []
+
+    def fake_ejecutar(query, params):
+        capturados.append(params)
+        return [{"cdr_id": params["cdr_id"]}]
+
+    monkeypatch.setattr(servicio_cdr, "ejecutar", fake_ejecutar)
+
+    naive = datetime(2026, 11, 20, 10, 0, 0)
+    servicio_cdr.guardar_cdr(NUM, "573109876543", "TR-001", 10, "CONTESTADA", "PERMITIDO", "NORMAL", naive)
+    assert capturados[-1]["fecha"].tzinfo == servicio_cdr.ZONA
+
+    aware = datetime(2026, 11, 20, 15, 0, 0, tzinfo=timezone.utc)
+    servicio_cdr.guardar_cdr(NUM, "573109876543", "TR-001", 10, "CONTESTADA", "PERMITIDO", "NORMAL", aware)
+    assert capturados[-1]["fecha"].tzinfo == timezone.utc
+
+
+def test_guardar_cdr_bloqueado_mapea_tipo_y_no_lanza_excepcion(monkeypatch):
+    llamadas_guardar = []
+    monkeypatch.setattr(servicio_cdr, "guardar_cdr", lambda *a: llamadas_guardar.append(a) or "CDR-1")
+
+    servicio_cdr.guardar_cdr_bloqueado(NUM, "573109876543", None, "RATE_LIMIT")
+    servicio_cdr.guardar_cdr_bloqueado(NUM, "573109876543", "TR-001", "BLOQUEO_TEMPORAL")
+    assert llamadas_guardar[0][6] == "ROBOCALL"
+    assert llamadas_guardar[1][6] == "SPAM"
+
+    def falla(*a):
+        raise RuntimeError("Neo4j caido")
+
+    monkeypatch.setattr(servicio_cdr, "guardar_cdr", falla)
+    servicio_cdr.guardar_cdr_bloqueado(NUM, "573109876543", None, "CUARENTENA")
