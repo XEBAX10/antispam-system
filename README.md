@@ -47,19 +47,23 @@ app/
   init_db.py       -> UNIQUE CONSTRAINT e índices de Neo4j
   schemas.py       -> modelos Pydantic
   schemas_llamadas.py -> modelos de tráfico en tiempo real (P2)
+  schemas_reputacion.py -> modelos de reportes y reputación (P3)
   routers/
     operadoras.py  -> RF-06
     troncales.py   -> RF-07
     prefijos.py    -> RF-08
     llamadas.py    -> RF-01, RF-02, RF-03 (P2)
+    reportes.py    -> RF-04, RF-05, RF-09..12 (P3)
   services/
     trafico.py     -> Redis: validación, rate limiting, cuarentena (P2)
     cdr.py         -> persistencia de CDR en Neo4j (P2)
+    reputacion.py  -> reputación reactiva, bloqueos y propagación (P3)
 scripts/
   seed.py          -> datos sintéticos (50.000+ CDRs)
   medir_latencia.py -> latencia de /api/llamadas/validar (P2)
 tests/
   test_trafico.py  -> pruebas del módulo de tráfico (P2)
+  test_reputacion.py -> pruebas de reportes y reputación (P3)
 requirements-dev.txt -> dependencias de pruebas
 ```
 
@@ -161,6 +165,39 @@ promedio 3,29 ms · p50 3,01 ms · p95 4,29 ms · p99 8,06 ms.
 ```bash
 docker compose exec api python -m scripts.medir_latencia 1000
 ```
+
+## Endpoints de reportes y reputación (RF-04, RF-05, RF-09, RF-10, RF-11, RF-12)
+
+| Método | Ruta                              | RF                  |
+|--------|-----------------------------------|---------------------|
+| POST   | /api/reportes                     | RF-04, RF-05, RF-09..12 |
+| GET    | /api/reportes/{numero}            | RF-04               |
+| GET    | /api/reputacion/{numero}          | RF-09, RF-10, RF-11 |
+| POST   | /api/reputacion/{numero}/recalcular | RF-09..12         |
+
+Ejemplo crear reporte:
+```json
+POST /api/reportes
+{
+  "victima": "573109876543",
+  "numero_reportado": "573001234567",
+  "reportante_usuario_id": "USR-00001",
+  "categoria": "FRAUDE_SUPLANTACION",
+  "comentario": "Se hicieron pasar por el banco"
+}
+```
+
+Al superar el umbral (`UMBRAL_FRAUDULENTA`), la línea pasa a `FRAUDULENTA` en Neo4j, se inyecta `bloqueo:{numero}` con TTL en Redis + `idx:bloqueos`, se propaga sospecha (`SOSPECHOSA`) a líneas vecinas por `Prefijo` o `Campana` y se publica el evento en `alertas:propagacion`.
+
+**Parámetros** (variables de entorno, opcionales):
+
+| Variable                          | Defecto | Uso                                              |
+|-----------------------------------|---------|--------------------------------------------------|
+| `VENTANA_DUPLICADO_REPORTE_HORAS` | 24      | Ventana para bloquear reportes duplicados (RF-05)|
+| `UMBRAL_SOSPECHOSA`               | 40.0    | Score mínimo para estado `SOSPECHOSA`            |
+| `UMBRAL_FRAUDULENTA`              | 70.0    | Score mínimo para `FRAUDULENTA` y bloqueo Redis  |
+| `TTL_BLOQUEO`                     | 86400   | Duración de `bloqueo:{numero}` en segundos (24 h)|
+| `INCREMENTO_PROPAGACION`          | 15.0    | Puntos sumados a líneas vecinas en propagación   |
 
 ## Contratos acordados (Fase 1)
 
