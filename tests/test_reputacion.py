@@ -258,7 +258,8 @@ def test_propagacion_publica_evento_pubsub(monkeypatch, redis_falso):
     assert db["propagaciones"] == [NUM]
 
     mensaje = pubsub.get_message()
-    assert mensaje is not None and mensaje["type"] == "message"
+    assert mensaje is not None
+    assert mensaje["type"] == "message"
     payload = json.loads(mensaje["data"])
     assert payload["numero_origen"] == NUM
     assert payload["lineas_afectadas"] == 4

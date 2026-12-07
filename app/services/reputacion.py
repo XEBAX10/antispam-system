@@ -153,11 +153,15 @@ RETURN l.numero AS numero,
 """
 
 
+def _sanitizar_log(valor: str) -> str:
+    return str(valor).replace("\r", "").replace("\n", "")
+
+
 def _en_whitelist(numero: str) -> bool:
     try:
         return bool(redis_client.exists(f"whitelist:{numero}"))
-    except redis.RedisError as error:
-        log.error("Redis no disponible consultando whitelist de %s: %s", numero, error)
+    except redis.RedisError:
+        log.exception("Redis no disponible consultando whitelist de %s", _sanitizar_log(numero))
         return False
 
 
@@ -165,8 +169,8 @@ def _leer_ultracortas(numero: str) -> int:
     try:
         valor = redis_client.get(f"ultracortas:{numero}")
         return int(valor) if valor is not None else 0
-    except (redis.RedisError, ValueError) as error:
-        log.error("No se pudo leer ultracortas de %s: %s", numero, error)
+    except (redis.RedisError, ValueError):
+        log.exception("No se pudo leer ultracortas de %s", _sanitizar_log(numero))
         return 0
 
 
@@ -256,8 +260,8 @@ def inyectar_bloqueo_redis(numero: str, score: float, categoria: str, motivo: st
         pipe.zadd("idx:bloqueos", {numero: expira_epoch})
         pipe.execute()
         return True
-    except redis.RedisError as error:
-        log.error("Redis no disponible al inyectar bloqueo de %s: %s", numero, error)
+    except redis.RedisError:
+        log.exception("Redis no disponible al inyectar bloqueo de %s", _sanitizar_log(numero))
         return False
 
 
@@ -292,10 +296,62 @@ def propagar_sospecha(numero: str, score: float, categoria: str) -> dict:
     }
     try:
         redis_client.publish("alertas:propagacion", json.dumps(evento))
-    except redis.RedisError as error:
-        log.error("No se pudo publicar alerta de propagacion para %s: %s", numero, error)
+    except redis.RedisError:
+        log.exception("No se pudo publicar alerta de propagacion para %s", _sanitizar_log(numero))
 
     return resumen
+
+
+def _calcular_score(
+    score_previo: float,
+    conteos: list[dict],
+    ultracortas: int,
+    motivo: str,
+    min_troncal: float | None,
+    min_prefijo: float | None,
+) -> float:
+    puntos_reportes = sum(
+        item["total"] * PESOS_CATEGORIA.get(item["categoria"], 15.0) for item in conteos
+    )
+    puntos_rafaga = max(
+        35.0 if motivo == "RAFAGA" else 0.0,
+        min(ultracortas * 3.5, 45.0),
+    )
+
+    puntos_infra = 0.0
+    if puntos_reportes > 0 or puntos_rafaga > 0:
+        if min_troncal is not None and min_troncal < 50.0:
+            puntos_infra += 10.0
+        if min_prefijo is not None and min_prefijo < 50.0:
+            puntos_infra += 5.0
+
+    return min(
+        100.0,
+        round(max(score_previo, puntos_reportes + puntos_rafaga + puntos_infra), 1),
+    )
+
+
+def _determinar_estado(nuevo_score: float, estado_previo: str, en_whitelist: bool) -> str:
+    if en_whitelist:
+        return "LEGITIMA" if estado_previo == "FRAUDULENTA" else estado_previo
+    if nuevo_score >= UMBRAL_FRAUDULENTA:
+        return "FRAUDULENTA"
+    if nuevo_score >= UMBRAL_SOSPECHOSA:
+        return "SOSPECHOSA"
+    return "LEGITIMA"
+
+
+def _aplicar_acciones_fraudulenta(
+    numero: str,
+    score: float,
+    categoria: str | None,
+    motivo: str,
+) -> tuple[bool, int | None, int]:
+    categoria_efectiva = categoria or "SPAM"
+    bloqueado = inyectar_bloqueo_redis(numero, score, categoria_efectiva, motivo)
+    ttl_bloqueo = TTL_BLOQUEO if bloqueado else None
+    propagacion = propagar_sospecha(numero, score, categoria_efectiva)
+    return bloqueado, ttl_bloqueo, propagacion["lineas_afectadas"]
 
 
 def recalcular_score(numero: str, motivo: str = "RAFAGA") -> dict:
@@ -313,59 +369,17 @@ def recalcular_score(numero: str, motivo: str = "RAFAGA") -> dict:
     estado_previo = ctx.get("estado_previo") or "LEGITIMA"
     categoria_previa = ctx.get("categoria_previa")
     conteos = ctx.get("conteos") or []
-    min_troncal = ctx.get("min_confianza_troncal")
-    min_prefijo = ctx.get("min_confianza_prefijo")
 
-    puntos_reportes = sum(
-        item["total"] * PESOS_CATEGORIA.get(item["categoria"], 15.0) for item in conteos
-    )
-    puntos_rafaga = max(
-        35.0 if motivo == "RAFAGA" else 0.0,
-        min(ultracortas * 3.5, 45.0),
-    )
-
-    puntos_infra = 0.0
-    if puntos_reportes > 0 or puntos_rafaga > 0:
-        if min_troncal is not None and min_troncal < 50.0:
-            puntos_infra += 10.0
-        if min_prefijo is not None and min_prefijo < 50.0:
-            puntos_infra += 5.0
-
-    nuevo_score = min(
-        100.0,
-        round(max(score_previo, puntos_reportes + puntos_rafaga + puntos_infra), 1),
+    nuevo_score = _calcular_score(
+        score_previo,
+        conteos,
+        ultracortas,
+        motivo,
+        ctx.get("min_confianza_troncal"),
+        ctx.get("min_confianza_prefijo"),
     )
     categoria_predominante = _elegir_categoria_predominante(conteos, categoria_previa, motivo)
-
-    if en_whitelist:
-        nuevo_estado = "LEGITIMA" if estado_previo == "FRAUDULENTA" else estado_previo
-        ejecutar(
-            CYPHER_ACTUALIZAR_LINEA,
-            {
-                "numero": numero,
-                "score": nuevo_score,
-                "estado": nuevo_estado,
-                "categoria": categoria_predominante,
-                "ahora": datetime.now(ZONA),
-            },
-        )
-        return {
-            "numero": numero,
-            "spam_score": nuevo_score,
-            "estado": nuevo_estado,
-            "categoria_predominante": categoria_predominante,
-            "en_whitelist": True,
-            "bloqueado_en_redis": False,
-            "ttl_bloqueo": None,
-            "lineas_propagadas": 0,
-        }
-
-    if nuevo_score >= UMBRAL_FRAUDULENTA:
-        nuevo_estado = "FRAUDULENTA"
-    elif nuevo_score >= UMBRAL_SOSPECHOSA:
-        nuevo_estado = "SOSPECHOSA"
-    else:
-        nuevo_estado = "LEGITIMA"
+    nuevo_estado = _determinar_estado(nuevo_score, estado_previo, en_whitelist)
 
     ejecutar(
         CYPHER_ACTUALIZAR_LINEA,
@@ -381,27 +395,20 @@ def recalcular_score(numero: str, motivo: str = "RAFAGA") -> dict:
     bloqueado = False
     ttl_bloqueo = None
     lineas_propagadas = 0
-    if nuevo_estado == "FRAUDULENTA":
-        bloqueado = inyectar_bloqueo_redis(
+    if not en_whitelist and nuevo_estado == "FRAUDULENTA":
+        bloqueado, ttl_bloqueo, lineas_propagadas = _aplicar_acciones_fraudulenta(
             numero,
             nuevo_score,
-            categoria_predominante or "SPAM",
+            categoria_predominante,
             motivo,
         )
-        ttl_bloqueo = TTL_BLOQUEO if bloqueado else None
-        propagacion = propagar_sospecha(
-            numero,
-            nuevo_score,
-            categoria_predominante or "SPAM",
-        )
-        lineas_propagadas = propagacion["lineas_afectadas"]
 
     return {
         "numero": numero,
         "spam_score": nuevo_score,
         "estado": nuevo_estado,
         "categoria_predominante": categoria_predominante,
-        "en_whitelist": False,
+        "en_whitelist": en_whitelist,
         "bloqueado_en_redis": bloqueado,
         "ttl_bloqueo": ttl_bloqueo,
         "lineas_propagadas": lineas_propagadas,
@@ -427,8 +434,8 @@ def obtener_reputacion(numero: str) -> dict | None:
         if ttl != -2:
             bloqueado_en_redis = True
             ttl_bloqueo = ttl if ttl >= 0 else None
-    except redis.RedisError as error:
-        log.error("Redis no disponible consultando bloqueo de %s: %s", numero, error)
+    except redis.RedisError:
+        log.exception("Redis no disponible consultando bloqueo de %s", _sanitizar_log(numero))
 
     return {
         **linea,

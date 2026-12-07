@@ -9,7 +9,11 @@ from app.services import reputacion as servicio_reputacion
 router = APIRouter(prefix="/api", tags=["Reportes y Reputacion"])
 
 
-@router.post("/reportes", status_code=201)
+@router.post(
+    "/reportes",
+    status_code=201,
+    responses={409: {"description": "Ya existe un reporte reciente de este usuario para ese numero"}},
+)
 def crear_reporte(reporte: ReporteCrear):
     """RF-04 + RF-05: registra un reporte comunitario y recalcula el Spam Score."""
     if servicio_reputacion.es_reporte_duplicado(
@@ -39,7 +43,10 @@ def listar_reportes(numero: str):
     return servicio_reputacion.obtener_reportes(numero)
 
 
-@router.get("/reputacion/{numero}")
+@router.get(
+    "/reputacion/{numero}",
+    responses={404: {"description": "Linea no encontrada"}},
+)
 def consultar_reputacion(numero: str):
     """Consulta el estado de reputacion en Neo4j y el bloqueo activo en Redis."""
     datos = servicio_reputacion.obtener_reputacion(numero)
