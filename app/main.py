@@ -5,7 +5,7 @@ Cada integrante agrega su router aqui con app.include_router(...):
   Persona 1 -> operadoras, troncales, prefijos   (listo)
   Persona 2 -> llamadas (validar, cdr)
   Persona 3 -> reportes comunitarios / reputacion (listo)
-  Persona 4 -> apelaciones y reportes operativos
+  Persona 4 -> apelaciones y reportes operativos (listo)
   Persona 5 -> analitica de grafos
 """
 import time
@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from app.database import driver, ejecutar, redis_client
 from app.init_db import crear_constraints
-from app.routers import llamadas, operadoras, prefijos, reportes, troncales
+from app.routers import apelaciones, informes, llamadas, operadoras, prefijos, reportes, troncales
 
 app = FastAPI(
     title="AntiSpam System",
@@ -27,6 +27,8 @@ app.include_router(troncales.router)
 app.include_router(prefijos.router)
 app.include_router(llamadas.router)
 app.include_router(reportes.router)
+app.include_router(apelaciones.router)
+app.include_router(informes.router)
 
 
 @app.on_event("startup")

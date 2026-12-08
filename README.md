@@ -48,22 +48,28 @@ app/
   schemas.py       -> modelos Pydantic
   schemas_llamadas.py -> modelos de tráfico en tiempo real (P2)
   schemas_reputacion.py -> modelos de reportes y reputación (P3)
+  schemas_apelaciones.py -> modelos de apelaciones (P4)
   routers/
     operadoras.py  -> RF-06
     troncales.py   -> RF-07
     prefijos.py    -> RF-08
     llamadas.py    -> RF-01, RF-02, RF-03 (P2)
     reportes.py    -> RF-04, RF-05, RF-09..12 (P3)
+    apelaciones.py -> RF-13, RF-14 (P4)
+    informes.py    -> RF-18, RF-19, RF-20 (P4)
   services/
     trafico.py     -> Redis: validación, rate limiting, cuarentena (P2)
     cdr.py         -> persistencia de CDR en Neo4j (P2)
     reputacion.py  -> reputación reactiva, bloqueos y propagación (P3)
+    apelaciones.py -> apelaciones, whitelist y auditoría (P4)
+    informes.py    -> reportes operativos (P4)
 scripts/
   seed.py          -> datos sintéticos (50.000+ CDRs)
   medir_latencia.py -> latencia de /api/llamadas/validar (P2)
 tests/
   test_trafico.py  -> pruebas del módulo de tráfico (P2)
   test_reputacion.py -> pruebas de reportes y reputación (P3)
+  test_apelaciones.py -> pruebas de apelaciones y reportes operativos (P4)
 requirements-dev.txt -> dependencias de pruebas
 ```
 
@@ -198,6 +204,72 @@ Al superar el umbral (`UMBRAL_FRAUDULENTA`), la línea pasa a `FRAUDULENTA` en N
 | `UMBRAL_FRAUDULENTA`              | 70.0    | Score mínimo para `FRAUDULENTA` y bloqueo Redis  |
 | `TTL_BLOQUEO`                     | 86400   | Duración de `bloqueo:{numero}` en segundos (24 h)|
 | `INCREMENTO_PROPAGACION`          | 15.0    | Puntos sumados a líneas vecinas en propagación   |
+
+## Apelaciones, whitelist y reportes operativos (RF-13, RF-14, RF-18, RF-19, RF-20)
+
+| Método | Ruta                                           | RF    |
+|--------|------------------------------------------------|-------|
+| POST   | /api/apelaciones                               | RF-13 |
+| GET    | /api/apelaciones?estado=PENDIENTE              | RF-13 |
+| GET    | /api/apelaciones/{apelacion_id}                | RF-13 |
+| PUT    | /api/apelaciones/{apelacion_id}/resolver       | RF-14 |
+| GET    | /api/reportes-operativos/cuarentena-reputacion | RF-18 |
+| GET    | /api/reportes-operativos/impacto               | RF-19 |
+| GET    | /api/reportes-operativos/rango-fechas          | RF-20 |
+
+Los reportes van en `/api/reportes-operativos/...` para no chocar con `GET /api/reportes/{numero}` (P3).
+
+**Radicar apelación (RF-13).** Crea el nodo `(:Apelacion {estado: 'PENDIENTE'})` con
+`(a)-[:APELA]->(linea)` y `(a)-[:SOLICITADA_POR]->(usuario)`.
+```json
+POST /api/apelaciones
+{
+  "numero": "573331234567",
+  "usuario_id": "USR-00001",
+  "motivo": "Es la linea de atencion del banco",
+  "evidencia_url": "https://ejemplo.com/certificado.pdf",
+  "evidencia_descripcion": "Certificado de la operadora"
+}
+```
+`404` si la línea o el usuario no existen. `409` si la línea no tiene sanción
+(no es `FRAUDULENTA`/`SOSPECHOSA` ni tiene `bloqueo:`/`cuarentena:` en Redis) o si ya tiene una apelación pendiente.
+
+**Resolver apelación (RF-14).**
+```json
+PUT /api/apelaciones/APE-XXXXXXXXXX/resolver
+{ "decision": "APROBADA", "responsable_id": "ADMIN-01", "justificacion": "Se verifico con la operadora" }
+```
+Si es `APROBADA`:
+1. **Redis** (una transacción): borra `bloqueo:`, `cuarentena:` y `ultracortas:{numero}`, hace `ZREM idx:bloqueos`
+   y crea `whitelist:{numero}` (valor = id de la apelación). Si Redis falla responde `503` y no se cambia nada.
+2. **Neo4j**: `spam_score = 0.0`, `estado = 'LEGITIMA'`, los `REPORTO` que tenía pasan a `DESCARTADO`
+   y se retira de su `Campana` (era un falso positivo).
+3. **Auditoría** en el nodo: `responsable_id`, `justificacion_resolucion`, `fecha_resolucion`
+   (además se guardan `score_al_apelar` y `estado_linea_al_apelar`).
+
+Si es `RECHAZADA` solo se guarda la auditoría. Una apelación ya resuelta responde `409`.
+Como RF-02 revisa la whitelist primero, la línea queda permitida aunque luego la vuelvan a bloquear.
+
+**Reportes:**
+- `cuarentena-reputacion?limite=100` (RF-18): cruza `idx:bloqueos` (limpiando vencidos con `ZREMRANGEBYSCORE`)
+  y `cuarentena:*` (con `SCAN`, no `KEYS`) con las líneas de score crítico en Neo4j. Devuelve categoría
+  predominante, campañas, número de reportes y el TTL restante (`ttl_bloqueo_seg`, `"23h 59m 10s"`).
+- `impacto?desde=2026-11-01&hasta=2026-12-07` (RF-19, fechas opcionales): llamadas maliciosas
+  (`tipo_llamada` ROBOCALL/SPAM o línea FRAUDULENTA) interceptadas vs contestadas, tiempo perdido
+  (segundos y horas) y tasa de efectividad del bloqueo por categoría.
+- `rango-fechas?desde=2026-11-01&hasta=2026-12-07` (RF-20, por defecto últimos 30 días, máx. 366):
+  historial día a día de Robocall vs SPAM humano, bloqueadas, reportes por tipo y top 10 atacantes.
+
+| Variable        | Defecto | Uso                                           |
+|-----------------|---------|-----------------------------------------------|
+| `TTL_WHITELIST` | 0       | Segundos de vigencia de la whitelist (0 = no vence) |
+
+**Probar el flujo completo** (con el seed cargado):
+1. En Neo4j Browser: `MATCH (l:Linea {estado:'FRAUDULENTA'}) RETURN l.numero LIMIT 1`
+2. `POST /api/reputacion/{numero}/recalcular` → crea `bloqueo:{numero}` en Redis (P3).
+3. `POST /api/llamadas/validar` con ese origen → `BLOQUEAR`.
+4. `POST /api/apelaciones` y luego `PUT /api/apelaciones/{id}/resolver` con `APROBADA`.
+5. `POST /api/llamadas/validar` otra vez → `PERMITIR` con motivo `WHITELIST`.
 
 ## Contratos acordados (Fase 1)
 
