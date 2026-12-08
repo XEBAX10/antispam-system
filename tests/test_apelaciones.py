@@ -37,6 +37,7 @@ def _mock_neo4j(monkeypatch, **cambios):
     """Simula Neo4j en memoria para las consultas de apelaciones."""
     db = {
         "existe_linea": True, "estado_linea": "FRAUDULENTA", "spam_score": 92.0,
+        "categoria_predominante": "ROBOCALL_MUDA",
         "existe_usuario": True, "apelaciones": {}, "reportes_validos": 5, "campanas": 1,
     }
     db.update(cambios)
@@ -67,18 +68,27 @@ def _mock_neo4j(monkeypatch, **cambios):
             nodo.update(estado="APROBADA", responsable_id=params["responsable_id"],
                         justificacion_resolucion=params["justificacion"],
                         fecha_resolucion="2026-12-07T11:00:00-05:00")
-            db["estado_linea"], db["spam_score"] = "LEGITIMA", 0.0
+            db["estado_linea"], db["spam_score"], db["categoria_predominante"] = "LEGITIMA", 0.0, None
             descartados, db["reportes_validos"] = db["reportes_validos"], 0
             campanas, db["campanas"] = db["campanas"], 0
-            return [{"apelacion": nodo, "numero": NUM,
+            return [{"apelacion": nodo, "numero": NUM, "usuario_id": USR,
                      "reportes_descartados": descartados, "campanas_retiradas": campanas}]
+        if "SET a.estado = 'PENDIENTE'" in query:
+            nodo = db["apelaciones"].get(params["apelacion_id"])
+            if not nodo or nodo["estado"] != "APROBADA":
+                return []
+            nodo.update(estado="PENDIENTE", responsable_id=None,
+                        justificacion_resolucion=None, fecha_resolucion=None)
+            db["estado_linea"] = nodo["estado_linea_al_apelar"]
+            db["spam_score"] = nodo["score_al_apelar"]
+            return [{"apelacion_id": nodo["apelacion_id"]}]
         if "SET a.estado = 'RECHAZADA'" in query:
             nodo = db["apelaciones"].get(params["apelacion_id"])
             if not nodo or nodo["estado"] != "PENDIENTE":
                 return []
             nodo.update(estado="RECHAZADA", responsable_id=params["responsable_id"],
                         justificacion_resolucion=params["justificacion"])
-            return [{"apelacion": nodo, "numero": NUM}]
+            return [{"apelacion": nodo, "numero": NUM, "usuario_id": USR}]
         if "MATCH (a:Apelacion {apelacion_id: $apelacion_id})" in query:
             nodo = db["apelaciones"].get(params["apelacion_id"])
             return [{"apelacion": nodo, "numero": NUM, "usuario_id": USR}] if nodo else []
@@ -317,3 +327,88 @@ def test_formatear_segundos():
     assert informes.formatear_segundos(86399) == "23h 59m 59s"
     assert informes.formatear_segundos(-2) is None
     assert date(2026, 12, 1) == informes.a_fecha_hora(date(2026, 12, 1)).date()
+
+
+# ---------- Regresiones de validacion, concurrencia, limites y zona horaria ----------
+def test_radicar_sin_evidencia_422(cliente):
+    r = cliente.post("/api/apelaciones", json={
+        "numero": NUM, "usuario_id": USR,
+        "motivo": "Es la linea de atencion del banco",
+    })
+    assert r.status_code == 422
+
+    r_espacios = cliente.post("/api/apelaciones", json={
+        "numero": NUM, "usuario_id": USR,
+        "motivo": "     ", "evidencia_url": "https://ejemplo.com/certificado.pdf",
+    })
+    assert r_espacios.status_code == 422
+
+
+def test_radicar_redis_caido_en_linea_legitima_503(cliente, monkeypatch):
+    _mock_neo4j(monkeypatch, estado_linea="LEGITIMA", spam_score=0.0)
+
+    def falla(*args, **kwargs):
+        raise redis.ConnectionError("Redis caido")
+
+    monkeypatch.setattr(apelaciones.redis_client, "exists", falla)
+    assert _radicar(cliente).status_code == 503
+
+
+def test_aprobar_limpia_categoria_y_devuelve_usuario_id(cliente, monkeypatch):
+    db = _mock_neo4j(monkeypatch)
+    apelacion_id = _radicar(cliente).json()["apelacion_id"]
+    r = cliente.put(f"/api/apelaciones/{apelacion_id}/resolver", json={
+        "decision": "APROBADA", "responsable_id": "ADMIN-01", "justificacion": "Linea del banco",
+    })
+    assert r.status_code == 200
+    assert r.json()["usuario_id"] == USR
+    assert db["categoria_predominante"] is None
+
+
+def test_aprobar_con_resolucion_concurrente_no_toca_redis(cliente, monkeypatch, redis_falso):
+    db = _mock_neo4j(monkeypatch)
+    _bloquear(redis_falso)
+    apelacion_id = _radicar(cliente).json()["apelacion_id"]
+
+    # Simula que otro admin la rechazo justo entre obtener_apelacion y aprobar_apelacion
+    orig_obtener = apelaciones.obtener_apelacion
+
+    def obtener_y_simular_carrera(aid):
+        res = orig_obtener(aid)
+        db["apelaciones"][aid]["estado"] = "RECHAZADA"
+        return res
+
+    monkeypatch.setattr(apelaciones, "obtener_apelacion", obtener_y_simular_carrera)
+    r = cliente.put(f"/api/apelaciones/{apelacion_id}/resolver", json={
+        "decision": "APROBADA", "responsable_id": "ADMIN-01", "justificacion": "Linea del banco",
+    })
+    assert r.status_code == 409
+    assert redis_falso.exists(f"bloqueo:{NUM}") == 1
+    assert redis_falso.exists(f"whitelist:{NUM}") == 0
+
+
+def test_reporte_cuarentena_respeta_limite(cliente, monkeypatch, redis_falso):
+    _bloquear(redis_falso, NUM, ttl=3600)
+    redis_falso.set("cuarentena:573009999999", "RATE_LIMIT", ex=1800)
+
+    def fake_ejecutar(query, params=None):
+        if "l.numero IN $numeros" in query:
+            return [
+                {"numero": NUM, "estado": "FRAUDULENTA", "spam_score": 92.0,
+                 "categoria_predominante": "ROBOCALL_MUDA", "campanas": [], "total_reportes": 8},
+                {"numero": "573009999999", "estado": "LEGITIMA", "spam_score": 0.0,
+                 "categoria_predominante": None, "campanas": [], "total_reportes": 0},
+            ]
+        return [{"numero": "573240000001", "estado": "FRAUDULENTA", "spam_score": 80.0,
+                 "categoria_predominante": "COBRANZA", "campanas": [], "total_reportes": 3}]
+
+    monkeypatch.setattr(informes, "ejecutar", fake_ejecutar)
+    datos = cliente.get("/api/reportes-operativos/cuarentena-reputacion?limite=2").json()
+    assert len(datos["lineas"]) == 2
+    assert datos["resumen"]["total_lineas"] == 2
+    assert all(linea["bloqueado"] or linea["en_cuarentena"] for linea in datos["lineas"])
+
+
+def test_reporte_rango_normaliza_zona_horaria():
+    assert "timezone: '-05:00'" in informes.CYPHER_LLAMADAS_POR_DIA
+    assert "timezone: '-05:00'" in informes.CYPHER_REPORTES_POR_DIA

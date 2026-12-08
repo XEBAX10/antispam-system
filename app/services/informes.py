@@ -20,8 +20,8 @@ ZONA = timezone(timedelta(hours=-5))  # hora Colombia (igual que el seed)
 UMBRAL_CRITICO = float(os.getenv("UMBRAL_FRAUDULENTA", "70.0"))  # mismo umbral de P3
 MAX_DIAS_RANGO = 366
 
-# Una llamada es maliciosa si se clasifico como ROBOCALL/SPAM o si sale de una linea FRAUDULENTA
-FILTRO_MALICIOSA = "(r.tipo_llamada IN ['ROBOCALL', 'SPAM'] OR o.estado = 'FRAUDULENTA')"
+# Una llamada es maliciosa si se clasifico como ROBOCALL o SPAM (mismo criterio que RF-20)
+FILTRO_MALICIOSA = "r.tipo_llamada IN ['ROBOCALL', 'SPAM']"
 
 
 # ------------------------------------------------------------------
@@ -139,6 +139,7 @@ def reporte_cuarentena_reputacion(limite: int = 100) -> dict:
 
     # Primero las sancionadas en Redis, luego por score de mayor a menor
     resultado.sort(key=lambda x: (not (x["bloqueado"] or x["en_cuarentena"]), -(x["spam_score"] or 0)))
+    resultado = resultado[:limite]
 
     por_categoria = {}
     for linea in resultado:
@@ -171,8 +172,8 @@ WITH coalesce(o.categoria_predominante, 'SIN_CATEGORIA') AS categoria, r
 RETURN categoria,
        count(r) AS total,
        sum(CASE WHEN r.resultado_validacion = 'BLOQUEADO' THEN 1 ELSE 0 END) AS interceptadas,
-       sum(CASE WHEN r.estado_contestacion = 'CONTESTADA' THEN 1 ELSE 0 END) AS contestadas,
-       sum(CASE WHEN r.estado_contestacion = 'CONTESTADA' THEN r.duracion_segundos ELSE 0 END) AS segundos_perdidos
+       sum(CASE WHEN r.resultado_validacion <> 'BLOQUEADO' AND r.estado_contestacion = 'CONTESTADA' THEN 1 ELSE 0 END) AS contestadas,
+       sum(CASE WHEN r.resultado_validacion <> 'BLOQUEADO' AND r.estado_contestacion = 'CONTESTADA' THEN r.duracion_segundos ELSE 0 END) AS segundos_perdidos
 ORDER BY total DESC
 """
 
@@ -223,7 +224,7 @@ CYPHER_LLAMADAS_POR_DIA = """
 MATCH ()-[r:LLAMO]->()
 WHERE r.fecha_hora >= $desde AND r.fecha_hora < $hasta
   AND r.tipo_llamada IN ['ROBOCALL', 'SPAM']
-RETURN toString(date(r.fecha_hora)) AS dia,
+RETURN toString(date(datetime({datetime: r.fecha_hora, timezone: '-05:00'}))) AS dia,
        sum(CASE WHEN r.tipo_llamada = 'ROBOCALL' THEN 1 ELSE 0 END) AS robocall,
        sum(CASE WHEN r.tipo_llamada = 'SPAM' THEN 1 ELSE 0 END) AS spam_humano,
        sum(CASE WHEN r.resultado_validacion = 'BLOQUEADO' THEN 1 ELSE 0 END) AS bloqueadas
@@ -232,7 +233,7 @@ RETURN toString(date(r.fecha_hora)) AS dia,
 CYPHER_REPORTES_POR_DIA = """
 MATCH ()-[r:REPORTO {estado: 'VALIDO'}]->()
 WHERE r.fecha_reporte >= $desde AND r.fecha_reporte < $hasta
-RETURN toString(date(r.fecha_reporte)) AS dia,
+RETURN toString(date(datetime({datetime: r.fecha_reporte, timezone: '-05:00'}))) AS dia,
        sum(CASE WHEN r.categoria = 'ROBOCALL_MUDA' THEN 1 ELSE 0 END) AS reportes_robocall,
        sum(CASE WHEN r.categoria <> 'ROBOCALL_MUDA' THEN 1 ELSE 0 END) AS reportes_spam_humano
 """
