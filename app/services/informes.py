@@ -103,41 +103,42 @@ def _ttls(numeros: list) -> dict:
     return resultado
 
 
-def reporte_cuarentena_reputacion(limite: int = 100) -> dict:
-    bloqueados, cuarentena, redis_ok = _numeros_sancionados_en_redis()
-    numeros_redis = list(dict.fromkeys(bloqueados + cuarentena))  # sin repetidos
-
-    # Datos de Neo4j: las sancionadas en Redis + las de score critico
+def _cargar_lineas_cuarentena(numeros_redis: list, limite: int) -> dict:
+    """Obtiene de Neo4j las lineas sancionadas en Redis y las de score critico."""
     lineas = {}
     if numeros_redis:
         for fila in ejecutar(CYPHER_LINEAS_POR_NUMERO, {"numeros": numeros_redis}):
             lineas[fila["numero"]] = fila
     for fila in ejecutar(CYPHER_LINEAS_CRITICAS, {"umbral": UMBRAL_CRITICO, "limite": limite}):
         lineas[fila["numero"]] = fila
-
-    # Numeros que estan en Redis pero no en el grafo (raro, pero no se pierden)
     for n in numeros_redis:
         if n not in lineas:
             lineas[n] = {"numero": n, "estado": None, "spam_score": None,
                          "categoria_predominante": None, "campanas": [], "total_reportes": 0}
+    return lineas
 
+
+def _construir_linea_cuarentena(fila: dict, ttl_info: dict) -> dict:
+    ttl_bloqueo = ttl_info.get("bloqueo", -2)
+    ttl_cuarentena = ttl_info.get("cuarentena", -2)
+    return {
+        **fila,
+        "bloqueado": ttl_bloqueo != -2,
+        "ttl_bloqueo_seg": ttl_bloqueo if ttl_bloqueo >= 0 else None,
+        "tiempo_restante_bloqueo": formatear_segundos(ttl_bloqueo),
+        "en_cuarentena": ttl_cuarentena != -2,
+        "ttl_cuarentena_seg": ttl_cuarentena if ttl_cuarentena >= 0 else None,
+        "tiempo_restante_cuarentena": formatear_segundos(ttl_cuarentena),
+    }
+
+
+def reporte_cuarentena_reputacion(limite: int = 100) -> dict:
+    bloqueados, cuarentena, redis_ok = _numeros_sancionados_en_redis()
+    numeros_redis = list(dict.fromkeys(bloqueados + cuarentena))  # sin repetidos
+    lineas = _cargar_lineas_cuarentena(numeros_redis, limite)
     ttls = _ttls(list(lineas.keys())) if redis_ok else {}
 
-    resultado = []
-    for n, fila in lineas.items():
-        ttl_bloqueo = ttls.get(n, {}).get("bloqueo", -2)
-        ttl_cuarentena = ttls.get(n, {}).get("cuarentena", -2)
-        resultado.append({
-            **fila,
-            "bloqueado": ttl_bloqueo != -2,
-            "ttl_bloqueo_seg": ttl_bloqueo if ttl_bloqueo >= 0 else None,
-            "tiempo_restante_bloqueo": formatear_segundos(ttl_bloqueo),
-            "en_cuarentena": ttl_cuarentena != -2,
-            "ttl_cuarentena_seg": ttl_cuarentena if ttl_cuarentena >= 0 else None,
-            "tiempo_restante_cuarentena": formatear_segundos(ttl_cuarentena),
-        })
-
-    # Primero las sancionadas en Redis, luego por score de mayor a menor
+    resultado = [_construir_linea_cuarentena(fila, ttls.get(n, {})) for n, fila in lineas.items()]
     resultado.sort(key=lambda x: (not (x["bloqueado"] or x["en_cuarentena"]), -(x["spam_score"] or 0)))
     resultado = resultado[:limite]
 

@@ -1,6 +1,6 @@
 """Reportes operativos (RF-18, RF-19, RF-20)."""
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/reportes-operativos", tags=["Reportes Operativos
 
 
 @router.get("/cuarentena-reputacion")
-def cuarentena_y_reputacion(limite: int = Query(100, ge=1, le=1000)):
+def cuarentena_y_reputacion(limite: Annotated[int, Query(ge=1, le=1000)] = 100):
     """
     RF-18: lineas bloqueadas (idx:bloqueos), en cuarentena o con score critico,
     con su categoria predominante y el tiempo restante (TTL de Redis).

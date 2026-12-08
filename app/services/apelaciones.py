@@ -118,6 +118,10 @@ RETURN a {.*} AS apelacion, l.numero AS numero, u.usuario_id AS usuario_id
 """
 
 
+def _sanitizar_log(valor: str) -> str:
+    return str(valor).replace("\r", "").replace("\n", "")
+
+
 def _armar_respuesta(fila: dict) -> dict:
     """Une las propiedades del nodo Apelacion con el numero y el usuario."""
     respuesta = dict(fila["apelacion"])
@@ -210,11 +214,11 @@ def aprobar_apelacion(apelacion_id: str, numero: str, responsable_id: str, justi
     try:
         limpiar_sanciones_y_agregar_whitelist(numero, apelacion_id)
     except redis.RedisError:
-        log.error("Redis fallo al aprobar %s; revirtiendo Neo4j", apelacion_id)
+        log.error("Redis fallo al aprobar %s; revirtiendo Neo4j", _sanitizar_log(apelacion_id))
         try:
             ejecutar(CYPHER_REVERTIR_APROBACION, {"apelacion_id": apelacion_id})
         except Exception:
-            log.exception("No se pudo revertir %s en Neo4j", apelacion_id)
+            log.exception("No se pudo revertir %s en Neo4j", _sanitizar_log(apelacion_id))
         raise
 
     fila = filas[0]
@@ -230,7 +234,7 @@ def aprobar_apelacion(apelacion_id: str, numero: str, responsable_id: str, justi
     return respuesta
 
 
-def rechazar_apelacion(apelacion_id: str, responsable_id: str, justificacion: str) -> dict:
+def rechazar_apelacion(apelacion_id: str, responsable_id: str, justificacion: str) -> dict | None:
     filas = ejecutar(CYPHER_RECHAZAR, {
         "apelacion_id": apelacion_id,
         "responsable_id": responsable_id,
