@@ -16,11 +16,15 @@ router = APIRouter(prefix="/api/apelaciones", tags=["Apelaciones y Whitelist"])
     responses={
         404: {"description": "La linea o el usuario no existen"},
         409: {"description": "La linea no esta sancionada o ya tiene una apelacion pendiente"},
+        503: {"description": "Redis no disponible; no se pudo verificar sanciones"},
     },
 )
 def radicar_apelacion(datos: ApelacionCrear):
     """RF-13: registra la solicitud de rectificacion (queda PENDIENTE)."""
-    ctx = servicio.contexto_apelacion(datos.numero, datos.usuario_id)
+    try:
+        ctx = servicio.contexto_apelacion(datos.numero, datos.usuario_id)
+    except redis.RedisError:
+        raise HTTPException(status_code=503, detail="Redis no disponible; intente de nuevo")
     if not ctx["existe_linea"]:
         raise HTTPException(status_code=404, detail="La linea no existe")
     if not ctx["existe_usuario"]:

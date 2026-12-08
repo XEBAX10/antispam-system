@@ -242,7 +242,7 @@ PUT /api/apelaciones/APE-XXXXXXXXXX/resolver
 Si es `APROBADA`:
 1. **Redis** (una transacción): borra `bloqueo:`, `cuarentena:` y `ultracortas:{numero}`, hace `ZREM idx:bloqueos`
    y crea `whitelist:{numero}` (valor = id de la apelación). Si Redis falla responde `503` y no se cambia nada.
-2. **Neo4j**: `spam_score = 0.0`, `estado = 'LEGITIMA'`, los `REPORTO` que tenía pasan a `DESCARTADO`
+2. **Neo4j**: `spam_score = 0.0`, `estado = 'LEGITIMA'`, `categoria_predominante = NULL`, los `REPORTO` que tenía pasan a `DESCARTADO`
    y se retira de su `Campana` (era un falso positivo).
 3. **Auditoría** en el nodo: `responsable_id`, `justificacion_resolucion`, `fecha_resolucion`
    (además se guardan `score_al_apelar` y `estado_linea_al_apelar`).
@@ -255,7 +255,7 @@ Como RF-02 revisa la whitelist primero, la línea queda permitida aunque luego l
   y `cuarentena:*` (con `SCAN`, no `KEYS`) con las líneas de score crítico en Neo4j. Devuelve categoría
   predominante, campañas, número de reportes y el TTL restante (`ttl_bloqueo_seg`, `"23h 59m 10s"`).
 - `impacto?desde=2026-11-01&hasta=2026-12-07` (RF-19, fechas opcionales): llamadas maliciosas
-  (`tipo_llamada` ROBOCALL/SPAM o línea FRAUDULENTA) interceptadas vs contestadas, tiempo perdido
+  (`tipo_llamada` ROBOCALL/SPAM) interceptadas vs contestadas, tiempo perdido
   (segundos y horas) y tasa de efectividad del bloqueo por categoría.
 - `rango-fechas?desde=2026-11-01&hasta=2026-12-07` (RF-20, por defecto últimos 30 días, máx. 366):
   historial día a día de Robocall vs SPAM humano, bloqueadas, reportes por tipo y top 10 atacantes.

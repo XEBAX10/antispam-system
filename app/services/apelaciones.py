@@ -79,17 +79,31 @@ SET a.estado = 'APROBADA',
     a.fecha_resolucion = $fecha,
     l.spam_score = 0.0,
     l.estado = 'LEGITIMA',
+    l.categoria_predominante = NULL,
     l.ultima_actualizacion = $fecha
 WITH a, l
+OPTIONAL MATCH (a)-[:SOLICITADA_POR]->(u:Usuario)
+WITH a, l, u.usuario_id AS usuario_id
 OPTIONAL MATCH ()-[r:REPORTO {estado: 'VALIDO'}]->(l)
-WITH a, l, collect(r) AS reportes
+WITH a, l, usuario_id, collect(r) AS reportes
 FOREACH (r IN reportes | SET r.estado = 'DESCARTADO')
-WITH a, l, size(reportes) AS reportes_descartados
+WITH a, l, usuario_id, size(reportes) AS reportes_descartados
 OPTIONAL MATCH (l)-[m:MIEMBRO_DE]->(:Campana)
-WITH a, l, reportes_descartados, collect(m) AS membresias, count(m) AS campanas_retiradas
+WITH a, l, usuario_id, reportes_descartados, collect(m) AS membresias, count(m) AS campanas_retiradas
 FOREACH (m IN membresias | DELETE m)
-RETURN a {.*} AS apelacion, l.numero AS numero,
+RETURN a {.*} AS apelacion, l.numero AS numero, usuario_id,
        reportes_descartados, campanas_retiradas
+"""
+
+CYPHER_REVERTIR_APROBACION = """
+MATCH (a:Apelacion {apelacion_id: $apelacion_id, estado: 'APROBADA'})-[:APELA]->(l:Linea)
+SET a.estado = 'PENDIENTE',
+    a.responsable_id = NULL,
+    a.justificacion_resolucion = NULL,
+    a.fecha_resolucion = NULL,
+    l.estado = a.estado_linea_al_apelar,
+    l.spam_score = a.score_al_apelar
+RETURN a.apelacion_id AS apelacion_id
 """
 
 CYPHER_RECHAZAR = """
@@ -98,7 +112,9 @@ SET a.estado = 'RECHAZADA',
     a.responsable_id = $responsable_id,
     a.justificacion_resolucion = $justificacion,
     a.fecha_resolucion = $fecha
-RETURN a {.*} AS apelacion, l.numero AS numero
+WITH a, l
+OPTIONAL MATCH (a)-[:SOLICITADA_POR]->(u:Usuario)
+RETURN a {.*} AS apelacion, l.numero AS numero, u.usuario_id AS usuario_id
 """
 
 
@@ -116,11 +132,7 @@ def _armar_respuesta(fila: dict) -> dict:
 # ------------------------------------------------------------------
 def tiene_sancion_en_redis(numero: str) -> bool:
     """True si existe bloqueo:{numero} o cuarentena:{numero}."""
-    try:
-        return redis_client.exists(f"bloqueo:{numero}", f"cuarentena:{numero}") > 0
-    except redis.RedisError:
-        log.error("Redis no disponible consultando sanciones")
-        return False
+    return redis_client.exists(f"bloqueo:{numero}", f"cuarentena:{numero}") > 0
 
 
 def limpiar_sanciones_y_agregar_whitelist(numero: str, apelacion_id: str) -> None:
@@ -180,11 +192,11 @@ def listar_apelaciones(estado: str | None = None) -> list[dict]:
 # ------------------------------------------------------------------
 # RF-14: resolver apelacion
 # ------------------------------------------------------------------
-def aprobar_apelacion(apelacion_id: str, numero: str, responsable_id: str, justificacion: str) -> dict:
-    # 1. Primero Redis: si falla, no se toca Neo4j y la apelacion sigue PENDIENTE
-    limpiar_sanciones_y_agregar_whitelist(numero, apelacion_id)
+def aprobar_apelacion(apelacion_id: str, numero: str, responsable_id: str, justificacion: str) -> dict | None:
+    # 1. Fail-fast si Redis no esta disponible antes de tocar Neo4j
+    redis_client.ping()
 
-    # 2. Neo4j: auditoria + restaurar score
+    # 2. Neo4j primero: si otro admin ya la resolvio, no se toca Redis
     filas = ejecutar(CYPHER_APROBAR, {
         "apelacion_id": apelacion_id,
         "responsable_id": responsable_id,
@@ -193,6 +205,18 @@ def aprobar_apelacion(apelacion_id: str, numero: str, responsable_id: str, justi
     })
     if not filas:
         return None
+
+    # 3. Redis: limpiar sanciones y agregar whitelist; si falla, revertir Neo4j
+    try:
+        limpiar_sanciones_y_agregar_whitelist(numero, apelacion_id)
+    except redis.RedisError:
+        log.error("Redis fallo al aprobar %s; revirtiendo Neo4j", apelacion_id)
+        try:
+            ejecutar(CYPHER_REVERTIR_APROBACION, {"apelacion_id": apelacion_id})
+        except Exception:
+            log.exception("No se pudo revertir %s en Neo4j", apelacion_id)
+        raise
+
     fila = filas[0]
     respuesta = _armar_respuesta(fila)
     respuesta["acciones"] = {
