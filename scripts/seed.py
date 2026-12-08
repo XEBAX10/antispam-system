@@ -17,7 +17,7 @@ import random
 import sys
 from datetime import datetime, timedelta, timezone
 
-from app.database import driver
+from app.database import NEO4J_DATABASE, driver
 from app.init_db import crear_constraints
 
 random.seed(42)  # misma semilla = mismos datos para todo el equipo
@@ -339,7 +339,7 @@ def cargar():
 
     crear_constraints()
 
-    with driver.session() as session:
+    with driver.session(database=NEO4J_DATABASE) as session:
         if "--limpiar" in sys.argv:
             limpiar(session)
         else:
