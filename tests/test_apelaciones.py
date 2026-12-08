@@ -181,7 +181,8 @@ def test_aprobar_limpia_redis_agrega_whitelist_y_restaura_score(cliente, monkeyp
     assert redis_falso.zscore("idx:bloqueos", NUM) is None
     assert redis_falso.get(f"whitelist:{NUM}") == apelacion_id
     # Neo4j
-    assert db["spam_score"] == 0.0 and db["estado_linea"] == "LEGITIMA"
+    assert db["spam_score"] == 0.0
+    assert db["estado_linea"] == "LEGITIMA"
     assert datos["acciones"]["reportes_descartados"] == 5
 
 
@@ -197,7 +198,8 @@ def test_despues_de_aprobar_la_llamada_se_permite_por_whitelist(cliente, monkeyp
     })
     _bloquear(redis_falso)  # aunque P3 la volviera a bloquear, la whitelist gana
     r = trafico.validar_llamada(NUM)
-    assert r["decision"] == "PERMITIR" and r["motivo"] == "WHITELIST"
+    assert r["decision"] == "PERMITIR"
+    assert r["motivo"] == "WHITELIST"
 
 
 def test_rechazar_no_toca_redis(cliente, monkeypatch, redis_falso):
@@ -270,7 +272,8 @@ def test_reporte_cuarentena_cruza_redis_con_neo4j(cliente, monkeypatch, redis_fa
     assert datos["resumen"]["bloqueadas_en_redis"] == 1
     assert datos["resumen"]["en_cuarentena"] == 1
     primera = datos["lineas"][0]
-    assert primera["numero"] == NUM and primera["bloqueado"] is True
+    assert primera["numero"] == NUM
+    assert primera["bloqueado"] is True
     assert 0 < primera["ttl_bloqueo_seg"] <= 3600
     assert primera["tiempo_restante_bloqueo"].startswith(("0h", "1h"))
     assert datos["lineas"][-1]["bloqueado"] is False  # solo score critico
