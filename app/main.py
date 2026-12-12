@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from app.database import driver, ejecutar, redis_client
 from app.init_db import crear_constraints
-from app.routers import apelaciones, informes, llamadas, operadoras, prefijos, reportes, troncales
+from app.routers import analitica, apelaciones, informes, llamadas, operadoras, prefijos, reportes, troncales
 
 app = FastAPI(
     title="AntiSpam System",
@@ -29,6 +29,7 @@ app.include_router(llamadas.router)
 app.include_router(reportes.router)
 app.include_router(apelaciones.router)
 app.include_router(informes.router)
+app.include_router(analitica.router)
 
 
 @app.on_event("startup")

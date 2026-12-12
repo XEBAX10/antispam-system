@@ -1,0 +1,77 @@
+{
+  "fecha_ejecucion": "2026-12-12T21:21:30.867475+00:00",
+  "iteraciones": 50,
+  "calentamiento": 5,
+  "conteos": {
+    "operadoras": 5,
+    "troncales": 20,
+    "prefijos": 12,
+    "lineas": 4722,
+    "campanas": 6,
+    "linea_campana": 150,
+    "cdrs": 50000,
+    "reportes": 3000
+  },
+  "mediciones": [
+    {
+      "consulta": "RF-02 validar llamada",
+      "motor": "Neo4j + Redis",
+      "iteraciones": 50,
+      "min_ms": 0.165392,
+      "promedio_ms": 0.1775892,
+      "p50_ms": 0.175036,
+      "p95_ms": 0.2044712,
+      "max_ms": 0.234683
+    },
+    {
+      "consulta": "RF-02 validar llamada",
+      "motor": "SQLite",
+      "iteraciones": 50,
+      "min_ms": 0.004278,
+      "promedio_ms": 0.0046723,
+      "p50_ms": 0.004469,
+      "p95_ms": 0.0048155,
+      "max_ms": 0.013205
+    },
+    {
+      "consulta": "RF-21 infraestructura",
+      "motor": "Neo4j",
+      "iteraciones": 50,
+      "min_ms": 539.044896,
+      "promedio_ms": 557.9744932,
+      "p50_ms": 548.3095814999999,
+      "p95_ms": 613.19006725,
+      "max_ms": 635.703059
+    },
+    {
+      "consulta": "RF-21 infraestructura",
+      "motor": "SQLite",
+      "iteraciones": 50,
+      "min_ms": 9.872047,
+      "promedio_ms": 10.02635396,
+      "p50_ms": 9.941582,
+      "p95_ms": 10.6991495,
+      "max_ms": 11.156682
+    },
+    {
+      "consulta": "RF-22 números rotativos",
+      "motor": "Neo4j",
+      "iteraciones": 50,
+      "min_ms": 275.91521,
+      "promedio_ms": 290.4928415,
+      "p50_ms": 289.3453555,
+      "p95_ms": 315.77451039999994,
+      "max_ms": 333.825801
+    },
+    {
+      "consulta": "RF-22 números rotativos",
+      "motor": "SQLite",
+      "iteraciones": 50,
+      "min_ms": 86.982217,
+      "promedio_ms": 88.56390008,
+      "p50_ms": 88.468588,
+      "p95_ms": 89.69513855,
+      "max_ms": 90.659242
+    }
+  ]
+}

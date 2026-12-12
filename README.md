@@ -219,6 +219,25 @@ Al superar el umbral (`UMBRAL_FRAUDULENTA`), la línea pasa a `FRAUDULENTA` en N
 
 Los reportes van en `/api/reportes-operativos/...` para no chocar con `GET /api/reportes/{numero}` (P3).
 
+## Analítica avanzada de grafos (RF-21, RF-22)
+
+| Método | Ruta | Parámetros | RF |
+|---|---|---|---|
+| GET | `/api/reportes-operativos/infraestructura` | `limit=10` (1..1000) | RF-21 |
+| GET | `/api/reportes-operativos/numeros-rotativos` | `min_victimas_comunes=2`, `limit=20` (1..1000) | RF-22 |
+
+RF-21 responde rankings independientes de operadoras, troncales y prefijos. RF-22 busca líneas legítimas/de score bajo sin reportes válidos directos que llamaron a víctimas con reporte válido contra una línea `FRAUDULENTA`; incluye intersección por troncal, prefijo y campaña.
+
+## Benchmark SQL vs Neo4j + Redis
+
+El benchmark exporta el snapshot cargado en Neo4j a SQLite en memoria con claves foráneas e índices, y mide RF-02, RF-21 y RF-22. Requiere Redis disponible y al menos 50.000 CDRs cargados:
+
+```bash
+docker compose exec api python -m benchmarks.benchmark
+```
+
+Usa 5 calentamientos y 50 iteraciones por consulta. `--iteraciones`, `--calentamiento` y `--salida` permiten cambiar esos valores. Genera `benchmarks/resultados_benchmark.json`, `benchmarks/resultados_benchmark.csv` y actualiza `benchmarks/RESULTADOS_BENCHMARK.md`. SQLite in-memory no incluye latencia de disco ni red, por lo que las cifras describen esta configuración y no una comparación de despliegues equivalentes.
+
 **Radicar apelación (RF-13).** Crea el nodo `(:Apelacion {estado: 'PENDIENTE'})` con
 `(a)-[:APELA]->(linea)` y `(a)-[:SOLICITADA_POR]->(usuario)`.
 ```json

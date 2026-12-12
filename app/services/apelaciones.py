@@ -73,6 +73,16 @@ ORDER BY a.fecha_solicitud DESC
 # Aprobar: auditoria + restaurar la linea + descartar los reportes que la sancionaron
 CYPHER_APROBAR = """
 MATCH (a:Apelacion {apelacion_id: $apelacion_id, estado: 'PENDIENTE'})-[:APELA]->(l:Linea)
+WITH a, l, properties(l) AS linea_anterior
+OPTIONAL MATCH ()-[reporte_anterior:REPORTO]->(l)
+WITH a, l, linea_anterior,
+     collect(CASE WHEN reporte_anterior IS NULL THEN null ELSE {
+         reporte_id: reporte_anterior.reporte_id,
+         estado: reporte_anterior.estado
+     } END) AS reportes_previos
+OPTIONAL MATCH (l)-[:MIEMBRO_DE]->(campana_anterior:Campana)
+WITH a, l, linea_anterior, reportes_previos,
+     collect(campana_anterior.campana_id) AS campanas_previas
 SET a.estado = 'APROBADA',
     a.responsable_id = $responsable_id,
     a.justificacion_resolucion = $justificacion,
@@ -81,18 +91,23 @@ SET a.estado = 'APROBADA',
     l.estado = 'LEGITIMA',
     l.categoria_predominante = NULL,
     l.ultima_actualizacion = $fecha
-WITH a, l
+WITH a, l, linea_anterior, reportes_previos, campanas_previas
 OPTIONAL MATCH (a)-[:SOLICITADA_POR]->(u:Usuario)
-WITH a, l, u.usuario_id AS usuario_id
+WITH a, l, linea_anterior, reportes_previos, campanas_previas,
+     u.usuario_id AS usuario_id
 OPTIONAL MATCH ()-[r:REPORTO {estado: 'VALIDO'}]->(l)
-WITH a, l, usuario_id, collect(r) AS reportes
+WITH a, l, linea_anterior, reportes_previos, campanas_previas,
+     usuario_id, collect(r) AS reportes
 FOREACH (r IN reportes | SET r.estado = 'DESCARTADO')
-WITH a, l, usuario_id, size(reportes) AS reportes_descartados
+WITH a, l, linea_anterior, reportes_previos, campanas_previas,
+     usuario_id, size(reportes) AS reportes_descartados
 OPTIONAL MATCH (l)-[m:MIEMBRO_DE]->(:Campana)
-WITH a, l, usuario_id, reportes_descartados, collect(m) AS membresias, count(m) AS campanas_retiradas
+WITH a, l, linea_anterior, reportes_previos, campanas_previas,
+     usuario_id, reportes_descartados, collect(m) AS membresias, count(m) AS campanas_retiradas
 FOREACH (m IN membresias | DELETE m)
 RETURN a {.*} AS apelacion, l.numero AS numero, usuario_id,
-       reportes_descartados, campanas_retiradas
+       reportes_descartados, campanas_retiradas,
+       linea_anterior, reportes_previos, campanas_previas
 """
 
 CYPHER_REVERTIR_APROBACION = """
@@ -100,9 +115,18 @@ MATCH (a:Apelacion {apelacion_id: $apelacion_id, estado: 'APROBADA'})-[:APELA]->
 SET a.estado = 'PENDIENTE',
     a.responsable_id = NULL,
     a.justificacion_resolucion = NULL,
-    a.fecha_resolucion = NULL,
-    l.estado = a.estado_linea_al_apelar,
-    l.spam_score = a.score_al_apelar
+    a.fecha_resolucion = NULL
+SET l = $linea_anterior
+WITH a, l
+UNWIND CASE WHEN size($reportes_previos) = 0 THEN [null] ELSE $reportes_previos END AS previo
+OPTIONAL MATCH ()-[r:REPORTO {reporte_id: previo.reporte_id}]->(l)
+FOREACH (_ IN CASE WHEN r IS NULL THEN [] ELSE [1] END |
+    SET r.estado = previo.estado)
+WITH DISTINCT a, l
+UNWIND CASE WHEN size($campanas_previas) = 0 THEN [null] ELSE $campanas_previas END AS campana_id
+OPTIONAL MATCH (c:Campana {campana_id: campana_id})
+FOREACH (_ IN CASE WHEN c IS NULL THEN [] ELSE [1] END |
+    MERGE (l)-[:MIEMBRO_DE]->(c))
 RETURN a.apelacion_id AS apelacion_id
 """
 
@@ -216,7 +240,12 @@ def aprobar_apelacion(apelacion_id: str, numero: str, responsable_id: str, justi
     except redis.RedisError:
         log.error("Redis fallo al aprobar %s; revirtiendo Neo4j", _sanitizar_log(apelacion_id))
         try:
-            ejecutar(CYPHER_REVERTIR_APROBACION, {"apelacion_id": apelacion_id})
+            ejecutar(CYPHER_REVERTIR_APROBACION, {
+                "apelacion_id": apelacion_id,
+                "linea_anterior": filas[0]["linea_anterior"],
+                "reportes_previos": filas[0]["reportes_previos"],
+                "campanas_previas": filas[0]["campanas_previas"],
+            })
         except Exception:
             log.exception("No se pudo revertir %s en Neo4j", _sanitizar_log(apelacion_id))
         raise

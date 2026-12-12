@@ -49,6 +49,7 @@ services:
     volumes:
       - ./app:/code/app
       - ./scripts:/code/scripts
+      - ./benchmarks:/code/benchmarks
 
 volumes:
   neo4j_data:

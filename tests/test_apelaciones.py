@@ -58,6 +58,9 @@ def _mock_neo4j(monkeypatch, **cambios):
                 "evidencia_descripcion": params["evidencia_descripcion"],
                 "estado": "PENDIENTE", "fecha_solicitud": "2026-12-07T10:00:00-05:00",
                 "estado_linea_al_apelar": db["estado_linea"], "score_al_apelar": db["spam_score"],
+                "categoria_al_apelar": db["categoria_predominante"],
+                "reportes_al_apelar": db["reportes_validos"],
+                "campanas_al_apelar": db["campanas"],
             }
             db["apelaciones"][params["apelacion_id"]] = nodo
             return [{"apelacion": nodo, "numero": NUM, "usuario_id": params["usuario_id"]}]
@@ -72,15 +75,23 @@ def _mock_neo4j(monkeypatch, **cambios):
             descartados, db["reportes_validos"] = db["reportes_validos"], 0
             campanas, db["campanas"] = db["campanas"], 0
             return [{"apelacion": nodo, "numero": NUM, "usuario_id": USR,
-                     "reportes_descartados": descartados, "campanas_retiradas": campanas}]
+                     "reportes_descartados": descartados, "campanas_retiradas": campanas,
+                     "linea_anterior": {"estado": "FRAUDULENTA", "spam_score": 92.0,
+                                        "categoria_predominante": "ROBOCALL_MUDA"},
+                     "reportes_previos": [{"reporte_id": f"REP-{i}", "estado": "VALIDO"}
+                                           for i in range(descartados)],
+                     "campanas_previas": [f"CAMP-{i}" for i in range(campanas)]}]
         if "SET a.estado = 'PENDIENTE'" in query:
             nodo = db["apelaciones"].get(params["apelacion_id"])
             if not nodo or nodo["estado"] != "APROBADA":
                 return []
             nodo.update(estado="PENDIENTE", responsable_id=None,
                         justificacion_resolucion=None, fecha_resolucion=None)
-            db["estado_linea"] = nodo["estado_linea_al_apelar"]
-            db["spam_score"] = nodo["score_al_apelar"]
+            db["estado_linea"] = params["linea_anterior"]["estado"]
+            db["spam_score"] = params["linea_anterior"]["spam_score"]
+            db["categoria_predominante"] = params["linea_anterior"]["categoria_predominante"]
+            db["reportes_validos"] = len(params["reportes_previos"])
+            db["campanas"] = len(params["campanas_previas"])
             return [{"apelacion_id": nodo["apelacion_id"]}]
         if "SET a.estado = 'RECHAZADA'" in query:
             nodo = db["apelaciones"].get(params["apelacion_id"])
@@ -238,6 +249,11 @@ def test_redis_caido_al_aprobar_503_y_sigue_pendiente(cliente, monkeypatch):
     })
     assert r.status_code == 503
     assert db["apelaciones"][apelacion_id]["estado"] == "PENDIENTE"
+    assert db["estado_linea"] == "FRAUDULENTA"
+    assert db["spam_score"] == 92.0
+    assert db["categoria_predominante"] == "ROBOCALL_MUDA"
+    assert db["reportes_validos"] == 5
+    assert db["campanas"] == 1
 
 
 def test_listar_filtrando_por_estado(cliente, monkeypatch):
