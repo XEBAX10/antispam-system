@@ -61,8 +61,14 @@ def actualizar_prefijo(codigo: str, cambios: PrefijoActualizar):
     datos = cambios.model_dump(exclude_none=True)
     nueva_operadora = datos.pop("operadora_id", None)
 
+    if not datos and nueva_operadora is None:
+        raise HTTPException(status_code=400, detail="No se enviaron campos para actualizar")
+
     if not ejecutar("MATCH (p:Prefijo {codigo: $codigo}) RETURN p", {"codigo": codigo}):
         raise HTTPException(status_code=404, detail="Prefijo no encontrado")
+
+    if nueva_operadora is not None and not operadora_existe(nueva_operadora):
+        raise HTTPException(status_code=404, detail="La operadora no existe")
 
     if datos:
         ejecutar(
@@ -71,9 +77,7 @@ def actualizar_prefijo(codigo: str, cambios: PrefijoActualizar):
         )
 
     # Si cambia de operadora, se borra la relacion vieja y se crea la nueva
-    if nueva_operadora:
-        if not operadora_existe(nueva_operadora):
-            raise HTTPException(status_code=404, detail="La operadora no existe")
+    if nueva_operadora is not None:
         ejecutar(
             """
             MATCH (p:Prefijo {codigo: $codigo})

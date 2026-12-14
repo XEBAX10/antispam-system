@@ -57,19 +57,28 @@ app/
     reportes.py    -> RF-04, RF-05, RF-09..12 (P3)
     apelaciones.py -> RF-13, RF-14 (P4)
     informes.py    -> RF-18, RF-19, RF-20 (P4)
+    analitica.py   -> RF-21, RF-22 (P5)
   services/
     trafico.py     -> Redis: validación, rate limiting, cuarentena (P2)
     cdr.py         -> persistencia de CDR en Neo4j (P2)
     reputacion.py  -> reputación reactiva, bloqueos y propagación (P3)
     apelaciones.py -> apelaciones, whitelist y auditoría (P4)
     informes.py    -> reportes operativos (P4)
+    analitica.py   -> analítica avanzada de grafos (P5)
+benchmarks/
+  benchmark.py            -> benchmark SQLite vs Neo4j + Redis (P5)
+  RESULTADOS_BENCHMARK.md -> resultados y lectura técnica (P5)
 scripts/
   seed.py          -> datos sintéticos (50.000+ CDRs)
   medir_latencia.py -> latencia de /api/llamadas/validar (P2)
 tests/
-  test_trafico.py  -> pruebas del módulo de tráfico (P2)
-  test_reputacion.py -> pruebas de reportes y reputación (P3)
-  test_apelaciones.py -> pruebas de apelaciones y reportes operativos (P4)
+  test_catalogos.py             -> pruebas de catálogos y /api/health (P1)
+  test_trafico.py               -> pruebas del módulo de tráfico (P2)
+  test_reputacion.py            -> pruebas de reportes y reputación (P3)
+  test_apelaciones.py           -> pruebas de apelaciones y reportes operativos (P4)
+  test_analitica.py             -> pruebas de analítica de grafos (P5)
+  test_analitica_integration.py -> pruebas de integración con Neo4j real (P5)
+  test_benchmark.py             -> pruebas del benchmark SQL vs NoSQL (P5)
 requirements-dev.txt -> dependencias de pruebas
 ```
 

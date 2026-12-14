@@ -61,8 +61,14 @@ def actualizar_troncal(troncal_id: str, cambios: TroncalActualizar):
     datos = cambios.model_dump(exclude_none=True)
     nueva_operadora = datos.pop("operadora_id", None)
 
+    if not datos and nueva_operadora is None:
+        raise HTTPException(status_code=400, detail="No se enviaron campos para actualizar")
+
     if not ejecutar("MATCH (t:Troncal {troncal_id: $id}) RETURN t", {"id": troncal_id}):
         raise HTTPException(status_code=404, detail="Troncal no encontrada")
+
+    if nueva_operadora is not None and not operadora_existe(nueva_operadora):
+        raise HTTPException(status_code=404, detail="La operadora no existe")
 
     if datos:
         ejecutar(
@@ -71,9 +77,7 @@ def actualizar_troncal(troncal_id: str, cambios: TroncalActualizar):
         )
 
     # Si cambia de operadora, se borra la relacion vieja y se crea la nueva
-    if nueva_operadora:
-        if not operadora_existe(nueva_operadora):
-            raise HTTPException(status_code=404, detail="La operadora no existe")
+    if nueva_operadora is not None:
         ejecutar(
             """
             MATCH (t:Troncal {troncal_id: $id})

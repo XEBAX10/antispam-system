@@ -282,6 +282,9 @@ def test_fail_open_si_redis_cae_en_recalculo(monkeypatch):
         def publish(self, *a, **k):
             raise redis.ConnectionError("caido")
 
+        def scan_iter(self, *a, **k):
+            raise redis.ConnectionError("caido")
+
     monkeypatch.setattr(reputacion, "redis_client", RedisRoto())
     _mock_neo4j(monkeypatch, {
         "conteos": [{"categoria": "FRAUDE_SUPLANTACION", "total": 3}],
@@ -329,3 +332,37 @@ def test_endpoints_consulta_reportes_y_reputacion(cliente, monkeypatch, redis_fa
     db["existe_linea"] = False
     r_404 = cliente.get("/api/reputacion/573999999999")
     assert r_404.status_code == 404
+
+
+def test_propagar_sospecha_excluye_whitelist(monkeypatch, redis_falso):
+    capturados = []
+
+    def fake_ejecutar(query, params=None):
+        if "AS lineas_afectadas" in query:
+            capturados.append((query, params))
+            return [{"lineas_afectadas": 2, "prefijos": ["57300"], "campanas": []}]
+        return []
+
+    monkeypatch.setattr(reputacion, "ejecutar", fake_ejecutar)
+    redis_falso.set("whitelist:573001112222", "APE-001")
+    redis_falso.set("whitelist:573003334444", "APE-002")
+
+    res = reputacion.propagar_sospecha(NUM, 85.0, "FRAUDE_SUPLANTACION")
+    assert res["lineas_afectadas"] == 2
+    assert len(capturados) == 1
+    query, params = capturados[0]
+    assert "NOT vecino_p.numero IN $whitelist" in query
+    assert "NOT vecino_c.numero IN $whitelist" in query
+    assert set(params["whitelist"]) == {"573001112222", "573003334444"}
+
+    # Si Redis falla al leer scan_iter, propaga con whitelist=[] (fail-open)
+    class RedisScanRoto:
+        def scan_iter(self, *a, **k):
+            raise redis.ConnectionError("caido")
+
+        def publish(self, *a, **k):
+            raise redis.ConnectionError("caido")
+
+    monkeypatch.setattr(reputacion, "redis_client", RedisScanRoto())
+    reputacion.propagar_sospecha(NUM, 85.0, "FRAUDE_SUPLANTACION")
+    assert capturados[1][1]["whitelist"] == []

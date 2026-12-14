@@ -2,11 +2,11 @@
 Punto de entrada de la API REST - AntiSpam System (Neo4j + Redis).
 
 Cada integrante agrega su router aqui con app.include_router(...):
-  Persona 1 -> operadoras, troncales, prefijos   (listo)
-  Persona 2 -> llamadas (validar, cdr)
-  Persona 3 -> reportes comunitarios / reputacion (listo)
-  Persona 4 -> apelaciones y reportes operativos (listo)
-  Persona 5 -> analitica de grafos
+  Persona 1 -> operadoras, troncales, prefijos          (listo)
+  Persona 2 -> llamadas (validar, cdr)                  (listo)
+  Persona 3 -> reportes comunitarios / reputacion       (listo)
+  Persona 4 -> apelaciones y reportes operativos        (listo)
+  Persona 5 -> analitica de grafos                      (listo)
 """
 import time
 

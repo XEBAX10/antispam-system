@@ -106,9 +106,9 @@ FOREACH (_ IN CASE WHEN p IS NOT NULL AND p.estado = 'ACTIVO' THEN [1] ELSE [] E
     SET p.estado = 'MONITOREADO')
 WITH origen
 OPTIONAL MATCH (origen)-[:PERTENECE_A_PREFIJO]->(p2:Prefijo)<-[:PERTENECE_A_PREFIJO]-(vecino_p:Linea)
-WHERE vecino_p.numero <> $numero AND vecino_p.estado <> 'FRAUDULENTA'
+WHERE vecino_p.numero <> $numero AND vecino_p.estado <> 'FRAUDULENTA' AND NOT vecino_p.numero IN $whitelist
 OPTIONAL MATCH (origen)-[:MIEMBRO_DE]->(c:Campana)<-[:MIEMBRO_DE]-(vecino_c:Linea)
-WHERE vecino_c.numero <> $numero AND vecino_c.estado <> 'FRAUDULENTA'
+WHERE vecino_c.numero <> $numero AND vecino_c.estado <> 'FRAUDULENTA' AND NOT vecino_c.numero IN $whitelist
 WITH collect(DISTINCT vecino_p) + collect(DISTINCT vecino_c) AS vecinos_raw,
      collect(DISTINCT p2.codigo) AS prefijos,
      collect(DISTINCT c.campana_id) AS campanas
@@ -163,6 +163,14 @@ def _en_whitelist(numero: str) -> bool:
     except redis.RedisError:
         log.exception("Redis no disponible consultando whitelist de %s", _sanitizar_log(numero))
         return False
+
+
+def _leer_whitelist() -> list[str]:
+    try:
+        return [clave.split(":", 1)[1] for clave in redis_client.scan_iter("whitelist:*", count=500)]
+    except redis.RedisError:
+        log.exception("Redis no disponible consultando lista whitelist para propagacion")
+        return []
 
 
 def _leer_ultracortas(numero: str) -> int:
@@ -276,6 +284,7 @@ def propagar_sospecha(numero: str, score: float, categoria: str) -> dict:
             "incremento": INCREMENTO_PROPAGACION,
             "tope_sospecha": tope_sospecha,
             "ahora": ahora,
+            "whitelist": _leer_whitelist(),
         },
     )
     resultado = filas[0] if filas else {"lineas_afectadas": 0, "prefijos": [], "campanas": []}
